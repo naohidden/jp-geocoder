@@ -7,10 +7,17 @@ export class CityIndex {
     records;
     entries = [];
     index = new Map();
+    wards = new Map();
     constructor(file) {
         this.records = file.cities;
-        for (const c of file.cities)
+        for (const c of file.cities) {
             this.index.set(c.code, c);
+            if (c.level === "ward" && c.parent) {
+                const list = this.wards.get(c.parent) ?? [];
+                list.push(c);
+                this.wards.set(c.parent, list);
+            }
+        }
         for (const c of file.cities) {
             if (c.level === "pref")
                 continue; // 都道府県は pref.ts が担当する
@@ -38,6 +45,14 @@ export class CityIndex {
     }
     byCode(code) {
         return this.index.get(code);
+    }
+    /**
+     * 政令指定都市の本体に属する行政区を返す。
+     * @param code 政令指定都市の本体の lg_code
+     * @returns 行政区のレコード。政令指定都市でなければ空配列
+     */
+    wardsOf(code) {
+        return this.wards.get(code) ?? [];
     }
 }
 //# sourceMappingURL=cities.js.map

@@ -84,6 +84,15 @@ test("異体字・旧字体を統一する", () => {
   assert.equal(toKey("龍ケ崎"), toKey("竜ヶ崎"));
 });
 
+test("ABR の町字名に残る旧字体も新字体の入力と一致する", () => {
+  // 豊中市「螢池中町」、桶川市「五町䑓」、高山市「奥飛驒温泉郷」
+  assert.equal(toKey("螢池中町"), toKey("蛍池中町"));
+  assert.equal(toKey("五町䑓"), toKey("五町台"));
+  assert.equal(toKey("奥飛驒温泉郷"), toKey("奥飛騨温泉郷"));
+  assert.equal(toKey("字瀧ノ下"), toKey("字滝ノ下"));
+  assert.equal(toKey("字下後嶽"), toKey("字下後岳"));
+});
+
 test("漢数字を数値に読む", () => {
   assert.equal(kanjiToNumber("一"), 1);
   assert.equal(kanjiToNumber("十"), 10);
