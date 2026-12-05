@@ -19,6 +19,7 @@ import { lookupTown, isResidential, townChome, townCode, townId, townKoaza, town
 import { assignBanGo, lookupRsdt } from "./core/rsdt.js";
 import { assignParcel, lookupParcel } from "./core/parcel.js";
 import { createHttpFetcher } from "./fetcher/httpFetcher.js";
+import { normalizePostalCode, stripPostalCode, toPostalAddress, } from "./core/postal.js";
 /**
  * 出典表示。実際に配信物へ取り込んだものだけを挙げる。
  * CODH は CC BY 4.0 で doi を含む指定の形が必須。
@@ -45,6 +46,14 @@ export const CITY_ATTRIBUTION = [
  * 出所を隠さない方針なので明示する。
  */
 export const RAIL_ATTRIBUTION = ["駅データ.jp"];
+/**
+ * 郵便番号の出典。町域は日本郵便、座標は町字の代表点（ABR と位置参照情報）から付ける。
+ */
+export const POSTAL_ATTRIBUTION = [
+    "日本郵便 郵便番号データ",
+    "デジタル庁 アドレス・ベース・レジストリ",
+    "国土交通省 位置参照情報",
+];
 /** 号まで降りる候補の数。§1.2 の fetch 回数を守るための上限 */
 const DESCEND_LIMIT = 2;
 /**
@@ -331,8 +340,10 @@ export function createGeocoder(options = {}) {
         return out;
     }
     return {
-        async geocode(address) {
+        async geocode(input) {
             const index = await loadIndex();
+            // 先頭の郵便番号（〒154-0004 東京都…）は住所の解決に使わない
+            const address = stripPostalCode(input).address;
             const attribution = [...ATTRIBUTION];
             // 1. 都道府県を削り取る。省略は正常なので null でも続行する（§6.1）
             const pref = consumePref(address);
@@ -557,6 +568,25 @@ export function createGeocoder(options = {}) {
             if (options.maxDistance !== undefined)
                 hits = hits.filter((h) => h.distance <= options.maxDistance);
             return { stations: hits, attribution };
+        },
+        async lookupPostalCode(postalCode) {
+            const attribution = [...POSTAL_ATTRIBUTION];
+            const code = normalizePostalCode(postalCode);
+            if (!code)
+                return { postalCode: null, addresses: [], attribution };
+            const index = await loadIndex();
+            let file;
+            try {
+                file = (await fetcher.get(`postal/${code.slice(0, 3)}.json`));
+            }
+            catch {
+                // 上3桁が存在しない番号はファイルが無い
+                file = null;
+            }
+            const addresses = (file?.[code] ?? [])
+                .map((row) => toPostalAddress(index, code, row))
+                .filter((a) => a !== null);
+            return { postalCode: code, addresses, attribution };
         },
         async nearestStationsByAddress(address, options = {}) {
             const geocoded = await this.geocode(address);

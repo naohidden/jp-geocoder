@@ -41,6 +41,7 @@ const { stations } = await geocoder.nearestStationsByAddress(
   - [`nearestStations(lat, lng, options?)`](#neareststationslat-lng-options)
   - [`nearestStationsByAddress(address, options?)`](#neareststationsbyaddressaddress-options)
   - [`listLines(pref)` / `listStations(query?)` / `getStation(code)`](#listlinespref--liststationsquery--getstationcode)
+  - [`lookupPostalCode(postalCode)`](#lookuppostalcodepostalcode)
 - [返り値の読み方](#返り値の読み方)
 - [Types](#types)
 - [Limitations](#limitations)
@@ -280,6 +281,31 @@ const { stations } = await geocoder.listStations({ pref: "東京都", line: 1130
 > 登録されているので、座標から引く限り取りこぼしはほぼありません
 > （例: 武雄温泉はJR佐世保線、新大村はJR大村線として存在します）。
 
+### `lookupPostalCode(postalCode)`
+
+郵便番号から住所と代表点を返します。全角・`〒`・ハイフンの有無は問いません。
+上3桁ごとのファイル（平均 2KB・gzip）を1つ読むだけです。
+
+```ts
+const { addresses } = await geocoder.lookupPostalCode("〒060-0042");
+// → [{ address: "北海道札幌市中央区大通西", detail: "1〜19丁目",
+//      lgCode: "011011", matchLevel: "oaza", lat: 43.059134, lng: 141.341962, … }]
+```
+
+| Field        | Example             | Description                                                     |
+| ------------ | ------------------- | --------------------------------------------------------------- |
+| `postalCode` | `"0600042"`         | ハイフンなし7桁                                                 |
+| `lgCode`     | `"011011"`          | 全国地方公共団体コード。政令市は区のコード                      |
+| `town`       | `"大通西"`          | 町域（日本郵便の表記）。市区町村全域の番号では空文字            |
+| `detail`     | `"1〜19丁目"`       | 町域の補足（丁目の範囲・ビルの階）。無ければ省略                |
+| `matchLevel` | `"oaza"` / `"city"` | 町域を町字に突き合わせられなければ `"city"`（市区町村の代表点） |
+
+1つの番号が複数の町域を指すことがあるので `addresses` は配列です。存在しない番号なら空配列を返します。
+座標は町字の代表点で、丁目の範囲が書かれた番号はその丁目だけの平均です。
+全国 120,725 件のうち、町域のある番号の 97.7% が町字の点、残りは市区町村の点です。
+
+`geocode` に渡す住所の先頭に郵便番号（`〒154-0004 東京都…`）があれば読み飛ばします。
+
 ## 返り値の読み方
 
 ### `matchLevel` — どこまで解決できたか
@@ -383,6 +409,27 @@ interface NearbyStation {
   station: Station;
   distance: number; // 直線距離[m]
 }
+
+interface PostalCodeResult {
+  postalCode: string | null; // 郵便番号として読めなければ null
+  addresses: PostalAddress[];
+  attribution: string[];
+}
+
+interface PostalAddress {
+  postalCode: string;
+  lgCode: string;
+  address: string;
+  pref: string;
+  city: string;
+  county?: string;
+  town: string;
+  detail?: string;
+  lat: number;
+  lng: number;
+  matchLevel: "oaza" | "city";
+  accuracy: "representative";
+}
 ```
 
 ## Limitations
@@ -445,6 +492,7 @@ make demo       # デモをローカルで確認
 - 国土交通省「位置参照情報」
 - 『歴史的行政区域データセットβ版』（CODH作成）
 - 駅データ.jp（駅・路線）
+- 日本郵便「郵便番号データ」（郵便番号）
 
 詳細は [DATA_LICENSE.md](./DATA_LICENSE.md)。
 
