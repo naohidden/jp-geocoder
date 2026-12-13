@@ -26,8 +26,6 @@ const { stations } = await geocoder.nearestStationsByAddress(
 // → 235m 西太子堂（東急世田谷線） / 337m 三軒茶屋（東急田園都市線） …
 ```
 
-> **状態**: npm 未公開（準備中）
-
 ## 目次
 
 - [なぜ](#なぜ)
