@@ -15,7 +15,7 @@ import { CityIndex } from "./core/cities.js";
 import { buildMunicipalities, buildPrefectures, } from "./core/municipalities.js";
 import { RailIndex } from "./core/rail.js";
 import { parseTail } from "./core/banchi.js";
-import { lookupTown, isResidential, townChome, townCode, townId, townKoaza, townLat, townLng, townName, townOaza, } from "./core/towns.js";
+import { lookupTown, isResidential, townChome, townCode, townId, townKoaza, townLat, townLng, townDisplayName, townDisplayOaza, townName, } from "./core/towns.js";
 import { assignBanGo, lookupRsdt } from "./core/rsdt.js";
 import { assignParcel, lookupParcel } from "./core/parcel.js";
 import { createHttpFetcher } from "./fetcher/httpFetcher.js";
@@ -47,6 +47,11 @@ export const CITY_ATTRIBUTION = [
 export const RAIL_ATTRIBUTION = ["駅データ.jp"];
 /** 号まで降りる候補の数。§1.2 の fetch 回数を守るための上限 */
 const DESCEND_LIMIT = 2;
+/**
+ * 同名の町字が複数の市区町村にあるときに降りる候補の数。
+ * 番・号まで解けるかが最も強い手がかり（§7.1）なので、比べる相手を増やす
+ */
+const DESCEND_LIMIT_AMBIGUOUS = 4;
 /** 候補の並べ替えに使う解決の深さ。同名町字が複数あるとき最も強い手がかり（§7.1） */
 const DEPTH = {
     rsdt: 5,
@@ -109,7 +114,7 @@ function townCandidate(city, entry, prefName, score, building, hit, parcel) {
                 : "block"
             : "oaza";
     return {
-        address: `${prefName ?? ""}${cityName}${townName(entry)}${suffix}`,
+        address: `${prefName ?? ""}${cityName}${townDisplayName(entry)}${suffix}`,
         lat: parcel?.lat ?? hit?.lat ?? townLat(entry) ?? city?.lat ?? 0,
         lng: parcel?.lng ?? hit?.lng ?? townLng(entry) ?? city?.lng ?? 0,
         matchLevel,
@@ -129,7 +134,7 @@ function townCandidate(city, entry, prefName, score, building, hit, parcel) {
             ...(prefName ? { pref: prefName } : {}),
             ...(cityName ? { city: cityName } : {}),
             ...(city?.county ? { county: city.county } : {}),
-            oaza: townOaza(entry),
+            oaza: townDisplayOaza(entry),
             ...(townChome(entry) ? { chome: townChome(entry) } : {}),
             ...(townKoaza(entry) ? { koaza: townKoaza(entry) } : {}),
             ...(hit ? { block: hit.block } : {}),
@@ -138,6 +143,33 @@ function townCandidate(city, entry, prefName, score, building, hit, parcel) {
         },
     };
 }
+/**
+ * 区を省いた入力（さいたま市仲町2-9-5）で、同じ深さの候補が別々の区に分かれたかを見る。
+ * 解決の深さが違えば深い方が正しい（§7.1）ので曖昧とはしない。
+ * @param sorted byDepth で並べた候補
+ * @param implicitWards 補った行政区の名称 → 政令指定都市の本体とその一致スコア
+ * @param implicitCandidates 区を補って得た候補
+ * @returns 曖昧なら政令指定都市の本体。曖昧でなければ undefined
+ */
+function ambiguousWardBody(sorted, implicitWards, implicitCandidates) {
+    const [first, second] = sorted;
+    if (!first || !second)
+        return undefined;
+    if (!implicitCandidates.has(first) || !implicitCandidates.has(second)) {
+        return undefined;
+    }
+    if (DEPTH[first.matchLevel] !== DEPTH[second.matchLevel])
+        return undefined;
+    if (first.score !== second.score)
+        return undefined;
+    const a = first.components.city;
+    const b = second.components.city;
+    if (!a || !b || a === b)
+        return undefined;
+    const wa = implicitWards.get(a);
+    const wb = implicitWards.get(b);
+    return wa && wb && wa.body === wb.body ? wa : undefined;
+}
 /** 町字の残り文字列から建物名だけを取り出す（fetch なし） */
 function buildingOf(rest) {
     return parseTail(rest.replace(/^[-ー―‐−–—の]/u, "")).building;
@@ -145,7 +177,12 @@ function buildingOf(rest) {
 /** 町字の解決後、住居表示の番・号まで降りる。未実施の町字では何もしない */
 async function descend(fetcher, shards, entry, rest) {
     // 先頭の区切り記号を落とす。町字が「太子堂5」で当たると残りが「-5-5」になる
-    const tail = parseTail(rest.replace(/^[-ー―‐−–—の]/u, ""));
+    const trimmed = rest.replace(/^[-ー―‐−–—の]/u, "");
+    // 甲・乙付きの地番（阿保乙331）は数字だけの地番と別の筆なので、町字で止める
+    if (/^[甲乙丙丁][0-9]/u.test(trimmed)) {
+        return { hit: null, parcel: null, building: parseTail(trimmed.slice(1)).building };
+    }
+    const tail = parseTail(trimmed);
     const building = tail.building;
     const code = townCode(entry);
     const none = { hit: null, parcel: null, building };
@@ -232,10 +269,17 @@ export function createGeocoder(options = {}) {
      * 町字レベルの候補を作り、上位だけ番・号へ降ろす。
      * @param allowed 市区町村が特定できている場合のコード集合。null なら全国
      */
-    async function resolveTowns(shards, index, rest, prefName, allowed, prefCode, outerScore = 1, 
+    async function resolveTowns(shards, index, rest, prefName, allowed, prefCode, 
+    /** 市区町村コードごとの一致スコア（タイポなら 0.6）。無いコードは 1 */
+    cityScores = new Map(), 
     /** 送り字を統一していない残り。rest からは復元できない。カナ軸では undefined */
     exactRest) {
-        const hits = await lookupTown(fetcher, shards, rest);
+        const accept = (e) => allowed
+            ? allowed.has(townCode(e))
+            : prefCode
+                ? townCode(e).startsWith(prefCode)
+                : true;
+        const hits = await lookupTown(fetcher, shards, rest, accept);
         if (!hits.length)
             return [];
         // 最長が常に正解とは限らない（他市の丁目省略別名が長く当たる）ので、
@@ -243,11 +287,7 @@ export function createGeocoder(options = {}) {
         let chosen = null;
         for (const hit of hits) {
             let entries = hit.entries;
-            if (allowed)
-                entries = entries.filter((e) => allowed.has(townCode(e)));
-            else if (prefCode) {
-                entries = entries.filter((e) => townCode(e).startsWith(prefCode));
-            }
+            entries = entries.filter(accept);
             if (entries.length) {
                 chosen = { hit, entries };
                 break;
@@ -259,29 +299,34 @@ export function createGeocoder(options = {}) {
         // 該当が1つも無ければ絞らない（表記ゆれ入力なので全部返す）
         let entries = chosen.entries;
         if (entries.length > 1 && exactRest) {
-            const exactly = entries.filter((e) => exactRest.startsWith(toExactKey(townName(e))));
+            // 「大字」「字」を省いた入力も入力どおりの表記として扱う
+            const exactly = entries.filter((e) => exactRest.startsWith(toExactKey(townName(e))) ||
+                exactRest.startsWith(toExactKey(townDisplayName(e))));
             if (exactly.length)
                 entries = exactly;
         }
         // ここで確定。追加の fetch は無い。階層ごとのスコアを掛ける（§7）
-        const score = Number((axisScore(chosen.hit) * outerScore).toFixed(3));
+        const scoreOf = (e) => Number((axisScore(chosen.hit) * (cityScores.get(townCode(e)) ?? 1)).toFixed(3));
+        // 市区町村の一致が確かなものから。同点なら規模の大きい市区町村から
         const ranked = [...entries].sort((a, b) => {
             const ca = index.byCode(townCode(a))?.towns ?? 0;
             const cb = index.byCode(townCode(b))?.towns ?? 0;
-            return cb - ca;
+            return scoreOf(b) - scoreOf(a) || cb - ca;
         });
         const out = [];
         const max = Math.max(limit, 5);
+        const cities = new Set(ranked.map((e) => townCode(e)));
+        const descendLimit = cities.size > 1 ? DESCEND_LIMIT_AMBIGUOUS : DESCEND_LIMIT;
         for (let i = 0; i < ranked.length && out.length < max; i++) {
             const entry = ranked[i];
             const city = index.byCode(townCode(entry));
             // 入力で県が省略されていても、解決した市区町村から一意に定まるので補完する
             const pn = prefName ?? index.pref(townCode(entry).slice(0, 2))?.name;
             // 上位だけ号まで降りる。§1.2 の fetch 回数を守るため
-            const { hit, parcel, building } = i < DESCEND_LIMIT
+            const { hit, parcel, building } = i < descendLimit
                 ? await descend(fetcher, shards, entry, chosen.hit.rest)
                 : { hit: null, parcel: null, building: buildingOf(chosen.hit.rest) };
-            out.push(townCandidate(city, entry, pn, score, building, hit, parcel));
+            out.push(townCandidate(city, entry, pn, scoreOf(entry), building, hit, parcel));
         }
         return out;
     }
@@ -356,24 +401,57 @@ export function createGeocoder(options = {}) {
                         byRest.set(h.rest, list);
                     }
                     const all = [];
+                    /** 区を省いた入力で補った行政区の名称 → 政令指定都市の本体とその一致スコア */
+                    const implicitWards = new Map();
+                    /** 区を補って得た候補。入力に書かれた区（タイポ含む）の候補は含めない */
+                    const implicitCandidates = new Set();
                     for (const [tail, hits] of byRest) {
                         if (!tail)
                             continue;
-                        const allowed = new Set(hits.map((h) => h.value.code));
-                        // その残り文字列に紐づく市区町村候補のスコア（タイポなら 0.6）
+                        // 政令指定都市は本体に町字が無い。区を省いた入力（名古屋市新栄）のため配下の区も含める
+                        const allowed = new Set(hits.flatMap((h) => [
+                            h.value.code,
+                            ...index.wardsOf(h.value.code).map((w) => w.code),
+                        ]));
+                        const scores = new Map();
+                        for (const h of hits) {
+                            scores.set(h.value.code, Math.max(scores.get(h.value.code) ?? 0, h.score));
+                        }
+                        const named = new Set(hits.map((h) => h.value.name));
+                        for (const h of hits) {
+                            for (const w of index.wardsOf(h.value.code)) {
+                                if (!scores.has(w.code))
+                                    scores.set(w.code, h.score);
+                                if (!named.has(w.name)) {
+                                    implicitWards.set(w.name, { body: h.value, score: h.score });
+                                }
+                            }
+                        }
                         cityScore = Math.max(...hits.map((h) => h.score));
-                        all.push(...(await resolveTowns(shards, index, tail, prefName, allowed, pref?.code, cityScore, exactOf(tail))));
+                        const found = await resolveTowns(shards, index, tail, prefName, allowed, pref?.code, scores, exactOf(tail));
+                        for (const c of found) {
+                            if (c.components.city && !named.has(c.components.city)) {
+                                implicitCandidates.add(c);
+                            }
+                        }
+                        all.push(...found);
                     }
                     if (all.length) {
+                        all.sort(byDepth);
+                        const ward = ambiguousWardBody(all, implicitWards, implicitCandidates);
+                        if (ward) {
+                            // 区を決める手がかりが無いので区を決め打ちしない。市を先頭にして区の候補も残す
+                            all.unshift(cityCandidate(ward.body, prefName ?? index.pref(ward.body.pref)?.name, ward.score, all[0].building));
+                        }
                         return {
-                            candidates: all.sort(byDepth).slice(0, limit),
+                            candidates: all.slice(0, limit),
                             attribution,
                         };
                     }
                 }
                 else {
                     // 市区町村が省略された「太子堂1-1-1」は転置から入る（§6.1）
-                    const direct = await resolveTowns(shards, index, rest, prefName, null, pref?.code, 1, exactOf(rest));
+                    const direct = await resolveTowns(shards, index, rest, prefName, null, pref?.code, undefined, exactOf(rest));
                     if (direct.length) {
                         return {
                             candidates: direct.sort(byDepth).slice(0, limit),
