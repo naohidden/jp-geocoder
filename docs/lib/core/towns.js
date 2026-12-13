@@ -73,37 +73,26 @@ function prefixMatches(shard, key) {
 }
 /** 前のシャードへ戻るのに必要な、入力とシャード先頭キーの共通接頭辞の長さ */
 const MIN_SHARED_TO_GO_BACK = 2;
-/** 2つの文字列の共通接頭辞の長さ */
-function commonPrefixLength(a, b) {
-    let i = 0;
-    while (i < a.length && i < b.length && a[i] === b[i])
-        i++;
-    return i;
-}
 /**
- * 索引を1本引く。前方一致するキーは入力キー以下に並ぶので通常は1 fetch。
- * 入力とシャード先頭キーが2文字以上共通するときは、より短いキーを求めて前のシャードも引く。
+ * 索引を1本引く。入力キーの接頭辞のうち minLength 文字以上のものが一致候補になる。
+ * 接頭辞はキーより前に並ぶので、シャード境界をまたぐと前のシャードにある
+ * （境界が「松風町6丁目」のときの「松風町」）。接頭辞ごとに入るシャードを求め、それだけを引く。
+ * @param minLength これより短い接頭辞は一致として扱わない（補った「大字」を含まない一致を除く）
  */
-async function lookupIndex(fetcher, dir, set, key, maxBack = 2) {
+async function lookupIndex(fetcher, dir, set, key, minLength = 1) {
     if (!key || !set?.bounds?.length)
         return [];
-    const idx = findShard(set.bounds, key);
+    // 1文字の接頭辞は入力キーと同じシャードにあるときだけ拾う。
+    // 先頭1文字はほぼ全シャードで共有されるので、追いかけると引くシャードが増えるだけになる
+    const from = Math.max(minLength, Math.min(MIN_SHARED_TO_GO_BACK, key.length));
+    const wanted = new Set([findShard(set.bounds, key)]);
+    for (let len = from; len < key.length; len++)
+        wanted.add(findShard(set.bounds, key.slice(0, len)));
+    const shards = await Promise.all([...wanted].map((n) => fetcher.get(`${dir}/${n}.json`).catch(() => null)));
     const out = [];
-    for (let back = 0; back <= maxBack && idx - back >= 0; back++) {
-        const n = idx - back;
-        let shard;
-        try {
-            shard = (await fetcher.get(`${dir}/${n}.json`));
-        }
-        catch {
-            break;
-        }
-        out.push(...prefixMatches(shard, key));
-        // 入力の接頭辞のうちシャード先頭キーより短いもの（境界が「松風町6丁目」のときの「松風町」）は
-        // 前のシャードにある。先頭1文字の共有はほぼ常に起きるので、2文字以上共有するときだけ戻る
-        const first = set.bounds[n];
-        if (!first || commonPrefixLength(key, first) < MIN_SHARED_TO_GO_BACK)
-            break;
+    for (const shard of shards) {
+        if (shard)
+            out.push(...prefixMatches(shard, key).filter((m) => m.key.length >= minLength));
     }
     return out.sort((a, b) => b.key.length - a.key.length);
 }
@@ -177,7 +166,7 @@ async function lookupExact(fetcher, shards, key, inserts = []) {
         }
         return out + k.slice(pos);
     };
-    const found = await lookupIndex(fetcher, "oaza", shards.oaza, probe);
+    const found = await lookupIndex(fetcher, "oaza", shards.oaza, probe, coveredTo + 1);
     return found
         .filter((h) => h.key.length > coveredTo)
         .map((h) => ({
@@ -211,22 +200,25 @@ async function lookupOmittedMarker(fetcher, shards, key, usable) {
     const singles = [];
     for (let at = 0; at <= last; at++) {
         for (const marker of OMITTED_OAZA_MARKERS) {
-            if (key.startsWith(marker, at))
-                continue;
-            singles.push({ at, marker });
-            consider(await lookupExact(fetcher, shards, key, [{ at, marker }]));
+            if (!key.startsWith(marker, at))
+                singles.push({ at, marker });
         }
     }
     // 大字と小字の「字」を両方省いた入力。大字の後ろに小字の「字」が来る形だけを試す
+    const doubles = [];
     for (const first of singles) {
         if (first.marker !== "大字")
             continue;
         for (let at = first.at + 1; at <= last; at++) {
-            if (key.startsWith("字", at))
-                continue;
-            consider(await lookupExact(fetcher, shards, key, [first, { at, marker: "字" }]));
+            if (!key.startsWith("字", at))
+                doubles.push([first, { at, marker: "字" }]);
         }
     }
+    // 試す形は数十あるが、引くシャードは数枚に収まる。順に待つと往復が積み重なるので並列に引く
+    const tries = [...singles.map((i) => [i]), ...doubles];
+    const results = await Promise.all(tries.map((ins) => lookupExact(fetcher, shards, key, ins)));
+    for (const hits of results)
+        consider(hits);
     return best;
 }
 /**
