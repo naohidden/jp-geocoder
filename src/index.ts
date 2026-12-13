@@ -22,6 +22,8 @@ export type {
   StationsResult,
   NearbyStationsResult,
   LinesResult,
+  PostalAddress,
+  PostalCodeResult,
 } from "./types.js";
 
 export type { CityLevel, CityRecord, CitiesFile } from "./core/cities.js";
@@ -31,6 +33,7 @@ export {
   ATTRIBUTION,
   CITY_ATTRIBUTION,
   RAIL_ATTRIBUTION,
+  POSTAL_ATTRIBUTION,
   DEFAULT_BASE_URL,
 } from "./geocode.js";
 export { createHttpFetcher } from "./fetcher/httpFetcher.js";
@@ -39,6 +42,9 @@ export { createHttpFetcher } from "./fetcher/httpFetcher.js";
 export { toKey, normalizeBanchi } from "./core/normalize.js";
 export { toKanaKey, toKanaLooseKey } from "./core/kana.js";
 export { expandAliases } from "./core/aliases.js";
+
+// 郵便番号の表記ゆれを揃える（fetch なし）
+export { normalizePostalCode } from "./core/postal.js";
 
 // 都道府県の解決（コード・名称どちらからでも引ける）
 export { resolvePref, PREFECTURES } from "./core/pref.js";

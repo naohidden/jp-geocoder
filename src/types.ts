@@ -192,6 +192,37 @@ export interface LinesResult {
   attribution: string[];
 }
 
+/** 郵便番号に対応する住所1件 */
+export interface PostalAddress {
+  /** ハイフンなし7桁 */
+  postalCode: string;
+  /** 全国地方公共団体コード（6桁）。政令市は区のコード */
+  lgCode: string;
+  /** 都道府県・市区町村・町域を結合した表示用の住所 */
+  address: string;
+  pref: string;
+  /** 政令市は "さいたま市浦和区" のように区まで含む */
+  city: string;
+  county?: string;
+  /** 町域（日本郵便の表記）。市区町村全域の番号では空文字 */
+  town: string;
+  /** 町域の補足（丁目の範囲・番地・ビルの階）。日本郵便の括弧書きを NFKC で整えたもの */
+  detail?: string;
+  lat: number;
+  lng: number;
+  /** 座標の粒度。町域を ABR の町字に突き合わせられなければ市区町村の代表点 */
+  matchLevel: "oaza" | "city";
+  accuracy: "representative";
+}
+
+export interface PostalCodeResult {
+  /** 揃えた郵便番号。郵便番号として読めなければ null */
+  postalCode: string | null;
+  /** 1つの番号が複数の町域を指すことがある。存在しない番号なら空 */
+  addresses: PostalAddress[];
+  attribution: string[];
+}
+
 export interface GeocoderOptions {
   /** 配信元。省略すると DEFAULT_BASE_URL（自前で配信する場合だけ指定する） */
   baseUrl?: string;
@@ -213,6 +244,12 @@ export interface Geocoder {
     pref: string | number,
     options?: MunicipalityOptions,
   ): Promise<MunicipalitiesResult>;
+
+  /**
+   * 郵便番号から住所と代表点を返す。
+   * @param postalCode 「154-0004」「〒1540004」など。全角・ハイフンの有無は問わない
+   */
+  lookupPostalCode(postalCode: string): Promise<PostalCodeResult>;
 
   /** 都道府県・路線で駅を絞り込む。条件なしなら全国の全駅 */
   listStations(query?: StationQuery): Promise<StationsResult>;

@@ -38,6 +38,12 @@ import {
 import { assignBanGo, lookupRsdt, type RsdtHit } from "./core/rsdt.js";
 import { assignParcel, lookupParcel, type ParcelHit } from "./core/parcel.js";
 import { createHttpFetcher } from "./fetcher/httpFetcher.js";
+import {
+  normalizePostalCode,
+  stripPostalCode,
+  toPostalAddress,
+  type PostalFile,
+} from "./core/postal.js";
 import type {
   Candidate,
   Fetcher,
@@ -47,6 +53,8 @@ import type {
   MunicipalitiesResult,
   MunicipalityOptions,
   PrefecturesResult,
+  PostalAddress,
+  PostalCodeResult,
   LinesResult,
   NearbyStationsResult,
   NearestStationsOptions,
@@ -83,6 +91,15 @@ export const CITY_ATTRIBUTION: readonly string[] = [
  * 出所を隠さない方針なので明示する。
  */
 export const RAIL_ATTRIBUTION: readonly string[] = ["駅データ.jp"];
+
+/**
+ * 郵便番号の出典。町域は日本郵便、座標は町字の代表点（ABR と位置参照情報）から付ける。
+ */
+export const POSTAL_ATTRIBUTION: readonly string[] = [
+  "日本郵便 郵便番号データ",
+  "デジタル庁 アドレス・ベース・レジストリ",
+  "国土交通省 位置参照情報",
+];
 
 /** 号まで降りる候補の数。§1.2 の fetch 回数を守るための上限 */
 const DESCEND_LIMIT = 2;
@@ -466,8 +483,10 @@ export function createGeocoder(options: GeocoderOptions = {}): Geocoder {
   }
 
   return {
-    async geocode(address: string): Promise<GeocodeResult> {
+    async geocode(input: string): Promise<GeocodeResult> {
       const index = await loadIndex();
+      // 先頭の郵便番号（〒154-0004 東京都…）は住所の解決に使わない
+      const address = stripPostalCode(input).address;
       const attribution = [...ATTRIBUTION];
 
       // 1. 都道府県を削り取る。省略は正常なので null でも続行する（§6.1）
@@ -753,6 +772,24 @@ export function createGeocoder(options: GeocoderOptions = {}): Geocoder {
       if (options.maxDistance !== undefined)
         hits = hits.filter((h) => h.distance <= options.maxDistance!);
       return { stations: hits, attribution };
+    },
+
+    async lookupPostalCode(postalCode: string): Promise<PostalCodeResult> {
+      const attribution = [...POSTAL_ATTRIBUTION];
+      const code = normalizePostalCode(postalCode);
+      if (!code) return { postalCode: null, addresses: [], attribution };
+      const index = await loadIndex();
+      let file: PostalFile | null;
+      try {
+        file = (await fetcher.get(`postal/${code.slice(0, 3)}.json`)) as PostalFile;
+      } catch {
+        // 上3桁が存在しない番号はファイルが無い
+        file = null;
+      }
+      const addresses = (file?.[code] ?? [])
+        .map((row) => toPostalAddress(index, code, row))
+        .filter((a): a is PostalAddress => a !== null);
+      return { postalCode: code, addresses, attribution };
     },
 
     async nearestStationsByAddress(
